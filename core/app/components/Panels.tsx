@@ -155,7 +155,8 @@ export function RepositoryLoadErrorPanel({ error }: { error: RepositoryLoadError
         <p>
           Codiff was opened outside a Git repository. Run{' '}
           <code className="walkthrough-inline-code">codiff</code> from inside a repo, or choose{' '}
-          <span className="empty-panel-menu-path">File → Open Folder…</span> to open one.
+          <span className="empty-panel-menu-path">File → Open Folder…</span>, drop a folder onto
+          this window, or drop one onto the Dock icon to open it.
         </p>
       </>
     );

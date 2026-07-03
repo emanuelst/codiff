@@ -81,6 +81,7 @@ declare global {
       onWindowFullScreenChanged: (callback: (isFullScreen: boolean) => void) => () => void;
       openConfigFile: () => Promise<void>;
       openFile: (path: string) => Promise<void>;
+      openRepositoryPath: (path: string) => Promise<void>;
       resetCodeFontSize: () => Promise<void>;
       saveMarkdownDocument: (
         request: SaveMarkdownDocumentRequest,

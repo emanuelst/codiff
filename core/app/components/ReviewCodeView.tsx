@@ -91,6 +91,11 @@ import {
 } from '../../lib/review-comments.ts';
 import { getReviewIdentity, isReviewIdentityViewed } from '../../lib/review-identity.ts';
 import { applySearchHighlights } from '../../lib/search-highlights.ts';
+import {
+  clampSplitDiffWidth,
+  readSplitDiffWidth,
+  writeSplitDiffWidth,
+} from '../../lib/split-diff-width.ts';
 import type {
   ChangedFile,
   CodiffPreferences,
@@ -1206,6 +1211,42 @@ function ImageDiffPreview({
           ) : null}
         </div>
       )}
+    </div>
+  );
+}
+
+function SplitDiffWidthDivider({
+  dragging,
+  onKeyDown,
+  onPointerDown,
+  onPointerMove,
+  onPointerUp,
+  ratio,
+}: {
+  dragging: boolean;
+  onKeyDown: (event: ReactKeyboardEvent<HTMLDivElement>) => void;
+  onPointerDown: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onPointerMove: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onPointerUp: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  ratio: number;
+}) {
+  return (
+    <div
+      aria-label="Split diff width"
+      aria-valuemax={85}
+      aria-valuemin={15}
+      aria-valuenow={Math.round(ratio)}
+      className={`split-diff-divider${dragging ? ' dragging' : ''}`}
+      onKeyDown={onKeyDown}
+      onPointerCancel={onPointerUp}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={onPointerUp}
+      role="slider"
+      tabIndex={0}
+      title="Drag to resize split diff columns"
+    >
+      <span className="split-diff-divider-handle" />
     </div>
   );
 }
@@ -2454,6 +2495,7 @@ export function ReviewCodeView({
   wordWrap: boolean;
 }) {
   const codeViewRef = useRef<CodeViewHandle<ReviewAnnotationMetadata>>(null);
+  const splitDiffShellRef = useRef<HTMLDivElement>(null);
   const markdownEditorRefs = useRef(new Map<string, MarkdownDocumentEditorHandle>());
   const refreshingMarkdownSectionsRef = useRef(new Set<string>());
   const deferredTimersRef = useRef<Set<number>>(new Set());
@@ -2494,6 +2536,8 @@ export function ReviewCodeView({
   >({});
   const [selectedLines, setSelectedLines] = useState<CodeViewLineSelection | null>(null);
   const selectedLinesRef = useRef<CodeViewLineSelection | null>(null);
+  const [splitDiffWidth, setSplitDiffWidth] = useState<number>(() => readSplitDiffWidth());
+  const [splitDiffDragging, setSplitDiffDragging] = useState(false);
   const commitRef = source.type === 'commit' ? source.ref : null;
   const commitDetailsItemId = commitRef ? `commit-details:${commitRef}` : null;
   const shouldShowSourceDescription = showSourceDescription && source.type === 'pull-request';
@@ -3185,6 +3229,74 @@ export function ReviewCodeView({
       theme,
       wordWrap,
     ],
+  );
+
+  useEffect(() => {
+    writeSplitDiffWidth(splitDiffWidth);
+  }, [splitDiffWidth]);
+
+  const updateSplitDiffWidthFromClientX = useCallback((clientX: number) => {
+    const shell = splitDiffShellRef.current;
+    if (!shell) {
+      return;
+    }
+
+    const rect = shell.getBoundingClientRect();
+    if (rect.width <= 0) {
+      return;
+    }
+
+    setSplitDiffWidth(clampSplitDiffWidth(((clientX - rect.left) / rect.width) * 100));
+  }, []);
+
+  const handleSplitDiffPointerDown = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      event.currentTarget.setPointerCapture(event.pointerId);
+      setSplitDiffDragging(true);
+      updateSplitDiffWidthFromClientX(event.clientX);
+    },
+    [updateSplitDiffWidthFromClientX],
+  );
+
+  const handleSplitDiffPointerMove = useCallback(
+    (event: ReactPointerEvent<HTMLDivElement>) => {
+      if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+        updateSplitDiffWidthFromClientX(event.clientX);
+      }
+    },
+    [updateSplitDiffWidthFromClientX],
+  );
+
+  const handleSplitDiffPointerUp = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    }
+    setSplitDiffDragging(false);
+  }, []);
+
+  const handleSplitDiffKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      setSplitDiffWidth((current) => clampSplitDiffWidth(current - (event.shiftKey ? 10 : 2)));
+    } else if (event.key === 'ArrowRight' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      setSplitDiffWidth((current) => clampSplitDiffWidth(current + (event.shiftKey ? 10 : 2)));
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      setSplitDiffWidth(15);
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      setSplitDiffWidth(85);
+    }
+  }, []);
+
+  const splitDiffStyle = useMemo(
+    () =>
+      diffStyle === 'split'
+        ? ({ '--codiff-split-diff-width': splitDiffWidth } as CSSProperties)
+        : undefined,
+    [diffStyle, splitDiffWidth],
   );
 
   const focusComment = useCallback((comment: ReviewComment) => {
@@ -3903,30 +4015,14 @@ export function ReviewCodeView({
   );
 
   const codeView = (
-    <CodeView
-      className="code-view"
-      disableWorkerPool={disableWorkerPool}
-      items={items}
-      onScroll={handleScroll}
-      onSelectedLinesChange={setCodeViewSelectedLines}
-      options={codeViewOptions}
-      ref={codeViewRef}
-      renderAnnotation={renderAnnotation}
-      renderCustomHeader={renderCustomHeader}
-      selectedLines={isReadOnly ? null : selectedLines}
-    />
-  );
-
-  return disableWorkerPool ? (
-    codeView
-  ) : (
-    <WorkerPoolContextProvider
-      highlighterOptions={workerHighlighterOptions}
-      poolOptions={workerPoolOptions}
+    <div
+      className={`split-diff-shell${diffStyle === 'split' ? ' split-diff-shell-active' : ''}`}
+      ref={splitDiffShellRef}
+      style={splitDiffStyle}
     >
       <CodeView
         className="code-view"
-        disableWorkerPool={false}
+        disableWorkerPool={disableWorkerPool}
         items={items}
         onScroll={handleScroll}
         onSelectedLinesChange={setCodeViewSelectedLines}
@@ -3936,6 +4032,27 @@ export function ReviewCodeView({
         renderCustomHeader={renderCustomHeader}
         selectedLines={isReadOnly ? null : selectedLines}
       />
+      {diffStyle === 'split' ? (
+        <SplitDiffWidthDivider
+          dragging={splitDiffDragging}
+          onKeyDown={handleSplitDiffKeyDown}
+          onPointerDown={handleSplitDiffPointerDown}
+          onPointerMove={handleSplitDiffPointerMove}
+          onPointerUp={handleSplitDiffPointerUp}
+          ratio={splitDiffWidth}
+        />
+      ) : null}
+    </div>
+  );
+
+  return disableWorkerPool ? (
+    codeView
+  ) : (
+    <WorkerPoolContextProvider
+      highlighterOptions={workerHighlighterOptions}
+      poolOptions={workerPoolOptions}
+    >
+      {codeView}
     </WorkerPoolContextProvider>
   );
 }

@@ -184,6 +184,7 @@ const createCodiffMock = (overrides: Partial<Window['codiff']> = {}): Window['co
   onWindowFullScreenChanged: vi.fn(() => () => {}),
   openConfigFile: vi.fn(async () => {}),
   openFile: vi.fn(async () => {}),
+  openRepositoryPath: vi.fn(async () => {}),
   resetCodeFontSize: vi.fn(async () => {}),
   saveMarkdownDocument: vi.fn(async (request) => ({
     document: {
@@ -346,6 +347,75 @@ test('empty repository state fills the review pane for centered layout', async (
 
   await act(async () => root.unmount());
   container.remove();
+});
+
+test('split diffs render a draggable width divider', async () => {
+  window.codiff = createCodiffMock({
+    getRepositoryState: vi.fn(async () => ({
+      ...repositoryState,
+      files: [createChangedFile('src/change.ts')],
+    })),
+  });
+
+  const app = await renderReact(<App />);
+
+  await waitFor(() => {
+    expect(app.container.querySelector('.split-diff-divider')).not.toBeNull();
+  });
+
+  await app.cleanup();
+});
+
+test('dropping a folder onto the empty repository state opens it', async () => {
+  const openRepositoryPath = vi.fn(async () => {});
+  window.codiff = createCodiffMock({
+    getRepositoryState: vi.fn(async () => {
+      throw new Error(
+        'Command failed: git -C /tmp rev-parse --show-toplevel fatal: not a git repository',
+      );
+    }),
+    openRepositoryPath,
+  });
+
+  const app = await renderReact(<App />);
+
+  await waitFor(() => {
+    expect(app.container.textContent).toContain('No Git repository found');
+  });
+
+  const emptyState = app.container.querySelector<HTMLElement>('.empty-state');
+  expect(emptyState).not.toBeNull();
+
+  const droppedFolder = new File([], 'repo');
+  Object.defineProperty(droppedFolder, 'path', {
+    configurable: true,
+    value: '/tmp/repo',
+  });
+  const dragOverEvent = new Event('dragover', { bubbles: true, cancelable: true });
+  Object.defineProperty(dragOverEvent, 'dataTransfer', {
+    configurable: true,
+    value: {
+      dropEffect: 'none',
+      files: [droppedFolder],
+    },
+  });
+  const dropEvent = new Event('drop', { bubbles: true, cancelable: true });
+  Object.defineProperty(dropEvent, 'dataTransfer', {
+    configurable: true,
+    value: {
+      files: [droppedFolder],
+    },
+  });
+
+  await act(async () => {
+    emptyState?.dispatchEvent(dragOverEvent);
+    emptyState?.dispatchEvent(dropEvent);
+  });
+
+  expect(openRepositoryPath).toHaveBeenCalledWith('/tmp/repo');
+  expect(app.container.textContent).toContain('Opening dropped folder');
+
+  await app.cleanup();
 });
 
 test('showWhitespace config changes reload the current repository state', async () => {

@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent as ReactDragEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import { CommandBar } from './app/components/CommandBar.tsx';
@@ -237,6 +238,8 @@ export default function App() {
   const [sidebarMode, setSidebarMode] = useState<SidebarMode>('tree');
   const [sidebarWidth, setSidebarWidth] = useState<number>(() => readSidebarWidth());
   const [state, setState] = useState<RepositoryState | null>(null);
+  const [openingDroppedRepository, setOpeningDroppedRepository] = useState(false);
+  const [repositoryDropActive, setRepositoryDropActive] = useState(false);
   const [terminalHelperInstalling, setTerminalHelperInstalling] = useState(false);
   const [terminalHelperStatus, setTerminalHelperStatus] = useState<TerminalHelperStatus>(
     defaultTerminalHelperStatus,
@@ -2183,6 +2186,52 @@ export default function App() {
       });
   }, []);
 
+  const getDroppedRepositoryPath = useCallback(
+    (event: ReactDragEvent<HTMLElement>) =>
+      Array.from(event.dataTransfer?.files ?? [])
+        .map((file) => (file as File & { path?: string }).path)
+        .find((path): path is string => typeof path === 'string' && path.length > 0) ?? null,
+    [],
+  );
+
+  const openDroppedRepository = useCallback((repositoryPath: string) => {
+    setOpeningDroppedRepository(true);
+    void window.codiff.openRepositoryPath(repositoryPath).catch((error: unknown) => {
+      setOpeningDroppedRepository(false);
+      window.alert(error instanceof Error ? error.message : String(error));
+    });
+  }, []);
+
+  const handleRepositoryDropDragOver = useCallback(
+    (event: ReactDragEvent<HTMLElement>) => {
+      const repositoryPath = getDroppedRepositoryPath(event);
+      if (!repositoryPath || openingDroppedRepository) {
+        return;
+      }
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      setRepositoryDropActive(true);
+    },
+    [getDroppedRepositoryPath, openingDroppedRepository],
+  );
+
+  const handleRepositoryDropDragLeave = useCallback(() => {
+    setRepositoryDropActive(false);
+  }, []);
+
+  const handleRepositoryDrop = useCallback(
+    (event: ReactDragEvent<HTMLElement>) => {
+      const repositoryPath = getDroppedRepositoryPath(event);
+      setRepositoryDropActive(false);
+      if (!repositoryPath || openingDroppedRepository) {
+        return;
+      }
+      event.preventDefault();
+      openDroppedRepository(repositoryPath);
+    },
+    [getDroppedRepositoryPath, openDroppedRepository, openingDroppedRepository],
+  );
+
   const shareWalkthrough = useCallback(() => {
     const currentState = stateRef.current;
     const currentWalkthrough = narrativeWalkthroughRef.current;
@@ -2260,10 +2309,20 @@ export default function App() {
       loadError.kind === 'not-a-repository' &&
       !launchOptions.repositoryPathProvided &&
       !terminalHelperStatus.installed;
+    const canDropRepository = loadError.kind === 'not-a-repository';
 
     return (
-      <main className="empty-state">
-        <div className="empty-panel squircle">
+      <main
+        className={`empty-state${canDropRepository ? ' repository-drop-target' : ''}`}
+        onDragLeave={canDropRepository ? handleRepositoryDropDragLeave : undefined}
+        onDragOver={canDropRepository ? handleRepositoryDropDragOver : undefined}
+        onDrop={canDropRepository ? handleRepositoryDrop : undefined}
+      >
+        <div
+          className={`empty-panel squircle${
+            repositoryDropActive ? ' empty-panel-drop-active' : ''
+          }`}
+        >
           {showFirstRun ? (
             <FirstRunPanel
               agentSkillInstalled={agentSkillStatus.installed}
@@ -2276,6 +2335,13 @@ export default function App() {
           ) : (
             <RepositoryLoadErrorPanel error={loadError} />
           )}
+          {canDropRepository ? (
+            <p className="empty-panel-drop-hint">
+              {openingDroppedRepository
+                ? 'Opening dropped folder…'
+                : 'Drop a folder here to open it directly.'}
+            </p>
+          ) : null}
         </div>
       </main>
     );

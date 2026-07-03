@@ -1,6 +1,6 @@
 // @ts-check
 
-const { existsSync, readFileSync, writeFileSync } = require('node:fs');
+const { existsSync, readFileSync, statSync, writeFileSync } = require('node:fs');
 const { userInfo } = require('node:os');
 const { basename, dirname, join, relative, resolve } = require('node:path');
 const { pathToFileURL } = require('node:url');
@@ -140,6 +140,8 @@ const markdownDocumentWatchers = new Map();
 const completedPlanWindows = new Set();
 /** @type {Set<import('electron').BrowserWindow>} */
 const openWindows = new Set();
+/** @type {Array<string>} */
+const pendingOpenRepositoryPaths = [];
 const pendingCommentsClipboardController = createPendingCommentsClipboardController({ clipboard });
 /** @type {CodiffConfig} */
 let config = createDefaultConfig();
@@ -635,8 +637,99 @@ const openRepositoryFolder = async (browserWindow) => {
     : await dialog.showOpenDialog(options);
 
   if (!result.canceled && result.filePaths[0]) {
-    focusOrCreateWindow(result.filePaths[0], { repositoryPathProvided: true, walkthrough: false });
+    openRepositoryPath(result.filePaths[0], browserWindow);
   }
+};
+
+/** @param {number} webContentsId */
+const clearRepositoryWatcher = (webContentsId) => {
+  const watcher = repositoryWatchers.get(webContentsId);
+  if (watcher?.checkTimer) {
+    clearTimeout(watcher.checkTimer);
+  }
+  if (watcher?.interval) {
+    clearInterval(watcher.interval);
+  }
+  repositoryWatchers.delete(webContentsId);
+};
+
+/** @param {string} targetPath */
+const normalizeRepositoryOpenPath = (targetPath) => {
+  const resolvedPath = resolve(targetPath);
+  try {
+    return statSync(resolvedPath).isDirectory() ? resolvedPath : dirname(resolvedPath);
+  } catch {
+    return resolvedPath;
+  }
+};
+
+/**
+ * @param {import('electron').BrowserWindow} browserWindow
+ * @param {string} repositoryPath
+ * @param {CodiffLaunchOptions} [launchOptions]
+ */
+const retargetWindowToRepository = (
+  browserWindow,
+  repositoryPath,
+  launchOptions = { repositoryPathProvided: true, walkthrough: false },
+) => {
+  const webContentsId = browserWindow.webContents.id;
+  const identity = getWindowIdentity(repositoryPath, launchOptions);
+  clearRepositoryWatcher(webContentsId);
+  clearMarkdownDocumentWatchers(webContentsId);
+  windowRepositories.set(webContentsId, repositoryPath);
+  windowLaunchOptions.set(webContentsId, launchOptions);
+  windowInitialRepositoryStates.delete(webContentsId);
+  if (identity) {
+    windowIdentities.set(webContentsId, identity);
+  } else {
+    windowIdentities.delete(webContentsId);
+  }
+
+  const initialRepositoryState = readInitialRepositoryStateWithConfig(
+    repositoryPath,
+    launchOptions,
+  );
+  initialRepositoryState.catch(() => {});
+  windowInitialRepositoryStates.set(webContentsId, initialRepositoryState);
+  if (!launchOptions.planFile && !launchOptions.source) {
+    void initialRepositoryState
+      .then((state) => {
+        if (state.source.type === 'working-tree' && !browserWindow.isDestroyed()) {
+          startRepositoryWatcher(browserWindow, state.root);
+        }
+      })
+      .catch(() => {});
+  }
+  browserWindow.reload();
+  focusWindow(browserWindow);
+  return browserWindow;
+};
+
+/**
+ * @param {string} targetPath
+ * @param {import('electron').BaseWindow | undefined} [browserWindow]
+ */
+const openRepositoryPath = (targetPath, browserWindow) => {
+  const repositoryPath = normalizeRepositoryOpenPath(targetPath);
+  const launchOptions = { repositoryPathProvided: true, walkthrough: false };
+  if (browserWindow instanceof BrowserWindow && !browserWindow.isDestroyed()) {
+    const identity = getWindowIdentity(repositoryPath, launchOptions);
+    const matchingWebContentsId = findMatchingWindowIdentity(identity, windowIdentities);
+    const matchingWindow =
+      matchingWebContentsId == null
+        ? null
+        : BrowserWindow.getAllWindows().find(
+            (window) => window.webContents.id === matchingWebContentsId,
+          );
+    if (matchingWindow && matchingWindow !== browserWindow) {
+      focusWindow(matchingWindow);
+      browserWindow.close();
+      return matchingWindow;
+    }
+    return retargetWindowToRepository(browserWindow, repositoryPath, launchOptions);
+  }
+  return focusOrCreateWindow(repositoryPath, launchOptions);
 };
 
 /** @returns {Array<import('electron').MenuItemConstructorOptions>} */
@@ -1268,6 +1361,18 @@ if (squirrelStartup || !lock) {
     );
   });
 
+  app.on('open-file', (event, filePath) => {
+    event.preventDefault();
+    if (!filePath) {
+      return;
+    }
+    if (!app.isReady()) {
+      pendingOpenRepositoryPaths.push(filePath);
+      return;
+    }
+    openRepositoryPath(filePath);
+  });
+
   app.on('ready', () => {
     migrateFromPreferences(app.getPath('userData'), normalizeOpenAIModel);
     const shouldDetectInitialAgent = !existsSync(getConfigPath());
@@ -1287,10 +1392,19 @@ if (squirrelStartup || !lock) {
     Menu.setApplicationMenu(buildApplicationMenu());
 
     const launchOptions = getLaunchOptions();
-    focusOrCreateWindow(
-      getInitialRepositoryPath(getLaunchPath(), launchOptions, config.settings.lastRepositoryPath),
-      launchOptions,
-    );
+    const pendingOpenRepositoryPath = pendingOpenRepositoryPaths.at(-1);
+    if (pendingOpenRepositoryPath) {
+      openRepositoryPath(pendingOpenRepositoryPath);
+    } else {
+      focusOrCreateWindow(
+        getInitialRepositoryPath(
+          getLaunchPath(),
+          launchOptions,
+          config.settings.lastRepositoryPath,
+        ),
+        launchOptions,
+      );
+    }
 
     watchConfig((nextConfig) => {
       config = {
@@ -1381,6 +1495,13 @@ ipcMain.handle('codiff:getRepositoryState', async (event, source) => {
   }
   void resetRepositoryWatcher(event.sender.id, repositoryPath);
   return state;
+});
+
+ipcMain.handle('codiff:openRepositoryPath', async (event, repositoryPath) => {
+  if (typeof repositoryPath !== 'string' || !repositoryPath.trim()) {
+    throw new Error('A repository path is required.');
+  }
+  openRepositoryPath(repositoryPath, BrowserWindow.fromWebContents(event.sender) ?? undefined);
 });
 
 ipcMain.handle('codiff:getMarkdownDocument', async (event, request) => {

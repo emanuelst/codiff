@@ -160,7 +160,9 @@ export const codeViewUnsafeCSS = `
   }
 
   [data-diff-type="split"][data-overflow="scroll"] {
-    grid-template-columns: minmax(0, 42fr) minmax(0, 58fr);
+    grid-template-columns:
+      minmax(0, calc(var(--codiff-split-diff-width, 42) * 1%))
+      minmax(0, calc((100 - var(--codiff-split-diff-width, 42)) * 1%));
   }
 
   [data-diffs-header="custom"][data-sticky] {
